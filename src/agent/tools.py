@@ -41,7 +41,7 @@ def _ensure_state() -> dict:
     if _state:
         return _state
 
-    load_dotenv(ROOT / ".env")
+    load_dotenv(ROOT / "src" / ".env")
 
     from src.embed.embed import build_bm25, get_collection, load_chunks, make_client
 

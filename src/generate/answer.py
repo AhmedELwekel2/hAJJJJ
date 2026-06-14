@@ -150,7 +150,7 @@ def main() -> int:
     ap.add_argument("-k", type=int, default=DEFAULT_K, help="number of chunks to retrieve")
     args = ap.parse_args()
 
-    load_dotenv(ROOT / ".env")
+    load_dotenv(ROOT / "src" / ".env")
 
     if args.ask:
         run_interactive(args.k)

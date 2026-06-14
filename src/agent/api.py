@@ -38,7 +38,7 @@ async def lifespan(app: FastAPI):
     """Build the LangGraph agent and warm up handles on startup."""
     global _agent
 
-    load_dotenv(ROOT / ".env")
+    load_dotenv(ROOT / "src" / ".env")
 
     from src.agent.tools import _ensure_state
     _ensure_state()
