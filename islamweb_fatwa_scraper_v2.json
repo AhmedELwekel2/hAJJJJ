@@ -1,0 +1,209 @@
+{
+  "name": "islamweb - Fatwa Scraper v2",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "node-1",
+      "name": "Start",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [100, 300]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1",
+              "name": "search_query",
+              "value": "حكم طواف الحج اقل من 7",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "id": "node-2",
+      "name": "Set Search Query",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [300, 300]
+    },
+    {
+      "parameters": {
+        "url": "=https://www.islamweb.net/ar/fatwa/?page=websearch&stxt={{ encodeURIComponent($json.search_query) }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 30000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            },
+            {
+              "name": "Accept-Language",
+              "value": "ar,en;q=0.9"
+            }
+          ]
+        }
+      },
+      "id": "node-3",
+      "name": "Fetch Search Results Page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [500, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const html = $input.first().json.data\n  || $input.first().json.body\n  || $input.first().json\n  || '';\n\nif (!html || typeof html !== 'string') {\n  throw new Error('No HTML from search page');\n}\n\nconst results = [];\nconst seen = new Set();\nconst regex = /href=\"(\\/ar\\/fatwa\\/(\\d+)\\/([^\"#\\s]+))\"/g;\nlet match;\n\nwhile ((match = regex.exec(html)) !== null) {\n  const fullPath = match[1];\n  const fatwaId  = match[2];\n  const slug     = match[3];\n\n  if (seen.has(fatwaId)) continue;\n  if (!fatwaId || fatwaId.length < 3) continue;\n  if (fullPath.includes('/fatawa/')) continue;\n\n  seen.add(fatwaId);\n\n  results.push({\n    json: {\n      fatwa_id:  fatwaId,\n      fatwa_url: `https://www.islamweb.net${fullPath}`,\n      slug:      slug\n    }\n  });\n}\n\nif (results.length === 0) {\n  throw new Error('No fatwas found! HTML length: ' + html.length);\n}\n\nreturn results;"
+      },
+      "id": "node-4",
+      "name": "Extract Fatawa URLs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 300]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "node-5",
+      "name": "Split In Batches",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "amount": 2,
+        "unit": "seconds"
+      },
+      "id": "node-6",
+      "name": "Wait 2s",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [1100, 300]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.fatwa_url }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 30000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            },
+            {
+              "name": "Accept-Language",
+              "value": "ar,en;q=0.9"
+            }
+          ]
+        }
+      },
+      "id": "node-7",
+      "name": "Fetch Fatwa Page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1300, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Get HTML from Fetch Fatwa Page\nconst fetchNode = $('Fetch Fatwa Page').first();\nconst html = fetchNode.json.data\n  || fetchNode.json.body\n  || (typeof fetchNode.json === 'string' ? fetchNode.json : '')\n  || '';\n\n// Get fatwa_id and fatwa_url from Split In Batches\nconst splitNode = $('Split In Batches').first();\nconst fatwaUrl = splitNode.json.fatwa_url || '';\nconst fatwaId  = splitNode.json.fatwa_id  || fatwaUrl.match(/\\/fatwa\\/(\\d+)\\//)?.[1] || '';\n\nif (!html || typeof html !== 'string' || html.length < 100) {\n  return [{ json: {\n    fatwa_id:  fatwaId,\n    fatwa_url: fatwaUrl,\n    error: 'No HTML - length: ' + html.length\n  }}];\n}\n\n// Helper: strip HTML tags\nconst strip = (s) => s ? s.replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim() : '';\n\n// Title\nconst titleMatch = html.match(/<title>([^|<]+)/);\nconst title = titleMatch ? titleMatch[1].trim() : '';\n\n// Date\nconst dateMatch = html.match(/(\\d{1,2}[\\s\\u00A0]+[\\u0600-\\u06FF]+[\\s\\u00A0]+\\d{4}[\\s\\u00A0]+\\u0647)/);\nconst date = dateMatch ? dateMatch[1].trim() : '';\n\n// Question\nconst questionMatch = html.match(/\\u0627\\u0644\\u0633\\u0624\\u0627\\u0644[\\s\\S]*?<\\/h3>([\\s\\S]*?)(?=\\u0627\\u0644\\u0625\\u062c\\u0627\\u0628\\u0640\\u0640\\u0640|<h3)/i);\nconst question = questionMatch ? strip(questionMatch[1]) : '';\n\n// Answer\nconst answerMatch = html.match(/\\u0627\\u0644\\u0625\\u062c\\u0627\\u0628\\u0640\\u0640\\u0640[\\s\\S]*?<\\/h3>([\\s\\S]*?)(?=\\u0645\\u0648\\u0627\\u062f \\u0630\\u0627\\u062a \\u0635\\u0644\\u0629|###)/i);\nconst answer = answerMatch ? strip(answerMatch[1]) : '';\n\n// Categories - breadcrumb only\nconst breadcrumbSection = html.match(/breadcrumb[\\s\\S]*?<\\/(?:ol|ul|nav)>/i)?.[0] || '';\nconst catMatches = [...breadcrumbSection.matchAll(/href=\"\\/ar\\/fatawa\\/\\d+\\/([^\"]+)\"[^>]*>([^<]+)<\\/a>/g)];\nconst categories = catMatches.map(m => m[2].trim()).filter(Boolean);\n\n// Related fatwas\nconst relatedMatches = [...html.matchAll(/href=\"(\\/ar\\/fatwa\\/(\\d+)\\/([^\"]+))\"[^>]*>\\s*([^<]{5,})<\\/a>/g)];\nconst related = relatedMatches\n  .filter(m => m[2] !== fatwaId && isNaN(m[4].trim()))\n  .slice(0, 5)\n  .map(m => ({\n    id:    m[2],\n    title: m[4].trim(),\n    url:   `https://www.islamweb.net${m[1]}`\n  }));\n\nreturn [{\n  json: {\n    fatwa_id:       fatwaId,\n    fatwa_url:      fatwaUrl,\n    title,\n    date,\n    question,\n    answer,\n    categories,\n    related_fatwas: related,\n    scraped_at:     new Date().toISOString()\n  }\n}];"
+      },
+      "id": "node-8",
+      "name": "Extract Fatwa Content",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1500, 300]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID_HERE",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Sheet1",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "fatwa_id":        "={{ $json.fatwa_id }}",
+            "fatwa_url":       "={{ $json.fatwa_url }}",
+            "title":           "={{ $json.title }}",
+            "date":            "={{ $json.date }}",
+            "question":        "={{ $json.question }}",
+            "answer":          "={{ $json.answer }}",
+            "categories":      "={{ $json.categories.join(' > ') }}",
+            "scraped_at":      "={{ $json.scraped_at }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "node-9",
+      "name": "Save to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1700, 300]
+    }
+  ],
+  "connections": {
+    "Start": {
+      "main": [[{ "node": "Set Search Query", "type": "main", "index": 0 }]]
+    },
+    "Set Search Query": {
+      "main": [[{ "node": "Fetch Search Results Page", "type": "main", "index": 0 }]]
+    },
+    "Fetch Search Results Page": {
+      "main": [[{ "node": "Extract Fatawa URLs", "type": "main", "index": 0 }]]
+    },
+    "Extract Fatawa URLs": {
+      "main": [[{ "node": "Split In Batches", "type": "main", "index": 0 }]]
+    },
+    "Split In Batches": {
+      "main": [
+        [{ "node": "Wait 2s", "type": "main", "index": 0 }],
+        []
+      ]
+    },
+    "Wait 2s": {
+      "main": [[{ "node": "Fetch Fatwa Page", "type": "main", "index": 0 }]]
+    },
+    "Fetch Fatwa Page": {
+      "main": [[{ "node": "Extract Fatwa Content", "type": "main", "index": 0 }]]
+    },
+    "Extract Fatwa Content": {
+      "main": [[{ "node": "Save to Google Sheets", "type": "main", "index": 0 }]]
+    },
+    "Save to Google Sheets": {
+      "main": [[{ "node": "Split In Batches", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "meta": {
+    "instanceId": "islamweb-scraper-v2"
+  }
+}

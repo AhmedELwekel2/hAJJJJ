@@ -289,6 +289,88 @@ def print_hits(hits: list[dict]) -> None:
         log(f"    …{preview}")
 
 
+# --- fatwa embedding (for agent scraper integration) --------------------------
+def embed_fatwas(fatwas: list[dict], force: bool = False) -> int:
+    """Embed scraped islamweb fatwas into the Chroma collection.
+
+    Each fatwa becomes a chunk with:
+      - id: fatwa_{fatwa_id}
+      - text: "السؤال: {question}\n\nالجواب: {answer}"
+      - text_norm: normalized version of text
+      - metadata: source=islamweb, fatwa_id, title, categories, url
+
+    Returns the number of newly embedded fatwas.
+    """
+    col = get_collection()
+
+    # Build chunk records from fatwas
+    records = []
+    for f in fatwas:
+        fatwa_id = f.get("fatwa_id", "")
+        if not fatwa_id:
+            continue
+
+        chunk_id = f"fatwa_{fatwa_id}"
+        question = f.get("question", "").strip()
+        answer = f.get("answer", "").strip()
+        if not question and not answer:
+            continue
+
+        display_text = ""
+        if question:
+            display_text += f"السؤال: {question}"
+        if answer:
+            display_text += f"\n\nالجواب: {answer}"
+
+        records.append({
+            "chunk_id": chunk_id,
+            "text": display_text,
+            "text_norm": normalize_arabic(display_text),
+            "fatwa_id": fatwa_id,
+            "fatwa_url": f.get("fatwa_url", ""),
+            "title": f.get("title", ""),
+            "categories": f.get("categories", []),
+            "date": f.get("date", ""),
+        })
+
+    if not records:
+        return 0
+
+    # Skip existing (unless force)
+    existing = set(col.get(include=[])["ids"])
+    if not force:
+        records = [r for r in records if r["chunk_id"] not in existing]
+
+    if not records:
+        log(f"all {len(records)} fatwas already embedded (use force=True to re-embed)")
+        return 0
+
+    client, deployment = make_client()
+    vectors = embed_texts(client, deployment, [r["text_norm"] for r in records])
+
+    col.upsert(
+        ids=[r["chunk_id"] for r in records],
+        embeddings=vectors,
+        documents=[r["text"] for r in records],
+        metadatas=[{
+            "section_type": "fatwa",
+            "source": "islamweb",
+            "heading_path": " > ".join(r["categories"]) if r["categories"] else "islamweb fatwa",
+            "topic_title": r["title"],
+            "question": "",
+            "page_start": 0,
+            "page_end": 0,
+            "part_index": 1,
+            "part_total": 1,
+            "n_citations": 0,
+            "fatwa_id": r["fatwa_id"],
+            "fatwa_url": r["fatwa_url"],
+        } for r in records],
+    )
+    log(f"upserted {len(records)} fatwas -> {CHROMA_DIR} (total {col.count()}) ✓")
+    return len(records)
+
+
 def run_query(query: str, k: int, vector_only: bool = False) -> None:
     log(f"query: {query!r}  mode={'vector' if vector_only else 'hybrid'}")
     hits = search(query, k=k) if vector_only else hybrid_search(query, k=k)
