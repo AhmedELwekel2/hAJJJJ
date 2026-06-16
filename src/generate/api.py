@@ -35,7 +35,7 @@ _state: dict = {}
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Build retrieval + generation handles once, before serving traffic."""
-    load_dotenv(ROOT / ".env")
+    load_dotenv(ROOT / "src" / ".env")
     chunks = load_chunks()
     embed_client, embed_deployment = make_client()
     chat_client, chat_deployment = make_chat_client()

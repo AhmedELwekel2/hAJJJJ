@@ -66,15 +66,22 @@ class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, description="Arabic question or request about Hajj/Umrah.")
 
 
-class ToolCallInfo(BaseModel):
-    tool: str
-    args: dict
-    result_preview: str = ""
+class SourceInfo(BaseModel):
+    title: str = ""
+    location: str = ""  # "ص 79-80" for book, or the fatwa URL for islamweb
+    origin: str = ""    # "book" | "islamweb"
+
+
+class RoutingInfo(BaseModel):
+    path: str            # "local" | "web" | "refused"
+    local_sufficient: bool
+    scraped_fatwas: int  # how many islamweb fatwas were fetched (0 if none)
 
 
 class ChatResponse(BaseModel):
     answer: str
-    tool_calls: list[ToolCallInfo] = []
+    routing: RoutingInfo
+    sources: list[SourceInfo] = []
 
 
 class HealthResponse(BaseModel):
@@ -103,38 +110,55 @@ def chat(req: ChatRequest) -> ChatResponse:
     if not _agent:
         raise HTTPException(status_code=503, detail="agent not ready")
 
-    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+    from langchain_core.messages import AIMessage, HumanMessage
 
     try:
         result = _agent.invoke({"messages": [HumanMessage(content=req.message)]})
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"agent failed: {exc}") from exc
 
-    # Extract the final answer (last AI message without tool calls)
+    # Extract the final answer (the appended AI message).
     answer = ""
     for msg in reversed(result["messages"]):
-        if isinstance(msg, AIMessage) and msg.content and not msg.tool_calls:
+        if isinstance(msg, AIMessage) and msg.content:
             answer = msg.content
             break
-
-    # Extract tool call traces for transparency
-    tool_calls: list[ToolCallInfo] = []
-    for msg in result["messages"]:
-        if isinstance(msg, AIMessage) and msg.tool_calls:
-            for tc in msg.tool_calls:
-                tool_calls.append(ToolCallInfo(
-                    tool=tc["name"],
-                    args=tc.get("args", {}),
-                ))
-        elif isinstance(msg, ToolMessage):
-            # Attach result preview to the last matching tool call
-            if tool_calls:
-                tool_calls[-1].result_preview = str(msg.content)[:200]
-
     if not answer:
         answer = result["messages"][-1].content if result["messages"] else "لم يتم العثور على إجابة."
 
-    return ChatResponse(answer=answer, tool_calls=tool_calls)
+    # Report the CRAG routing decision instead of (now-empty) tool calls.
+    local_sufficient = bool(result.get("local_sufficient"))
+    web_fatwas = result.get("web_fatwas") or []
+    used_web = bool(result.get("used_web"))
+    refused = "لا تتناول المصادر المتاحة" in answer
+    path = "refused" if refused else ("web" if used_web else "local")
+    routing = RoutingInfo(
+        path=path,
+        local_sufficient=local_sufficient,
+        scraped_fatwas=len(web_fatwas),
+    )
+
+    # Surface the sources actually used (local hits when local; fatwas when web).
+    sources: list[SourceInfo] = []
+    if used_web:
+        for f in web_fatwas:
+            sources.append(SourceInfo(
+                title=f.get("title", ""),
+                location=f.get("fatwa_url", ""),
+                origin="islamweb",
+            ))
+    else:
+        for h in result.get("local_hits", []):
+            m = h["meta"]
+            head = m.get("heading_path") or m.get("topic_title") or ""
+            ps, pe = m.get("page_start", 0), m.get("page_end", 0)
+            sources.append(SourceInfo(
+                title=head,
+                location=f"ص {ps}-{pe}",
+                origin="book",
+            ))
+
+    return ChatResponse(answer=answer, routing=routing, sources=sources)
 
 
 @app.post("/chat/stream")

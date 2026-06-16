@@ -1,0 +1,29 @@
+[agent-api] agent compiled and ready ✓
+INFO:     127.0.0.1:59558 - "GET /health HTTP/1.1" 200 OK
+[embed] embedded 1/1
+[graph] retrieved 6 local hits
+[graph] grade: judging 6 retrieved passage(s):
+[graph]    [1] فتاوى مختارة لأسئلة وردت لدار الإفتاء المصرية > وقت طواف الإ — ص 79-80
+[graph]    [2] دخول مكة المكرمة > طوافُ القُدومِ للحاجِ المُفرِد: — ص 32-32
+[graph]    [3] فتاوى مختارة لأسئلة وردت لدار الإفتاء المصرية > حكم طواف الت — ص 67-68
+[graph]    [4] جمع حصيات الرمي > طواف الإفاضة: — ص 41-42
+[graph]    [5] أماكن رمي الجمرات الثلاث ووقته > طواف الوداع: — ص 44-45
+[graph]    [6] أماكن رمي الجمرات الثلاث ووقته > طواف الوداع: — ص 44-45
+[graph] grade → SUFFICIENT | السبب: المقاطع تنص صراحة على أن طواف الإفاضة ركن من أركان الحج وطواف الفرض، مما يجيب مباشرة عن حكمه.
+INFO:     127.0.0.1:59563 - "POST /chat HTTP/1.1" 200 OK
+[embed] embedded 1/1
+[graph] retrieved 6 local hits
+[graph] grade: judging 6 retrieved passage(s):
+[graph]    [1] مقدمة — ص 4-11
+[graph]    [2] مقدمة — ص 4-11
+[graph]    [3] مقدمة — ص 4-11
+[graph]    [4] فتاوى مختارة لأسئلة وردت لدار الإفتاء المصرية > الحج لذوي ال — ص 59-60
+[graph]    [5] فتاوى مختارة لأسئلة وردت لدار الإفتاء المصرية > وقت الوقوف ب — ص 73-74
+[graph]    [6] جمع حصيات الرمي > التحلّل من إحرام الحج: — ص 40-40
+[graph] grade → INSUFFICIENT | السبب: المقاطع تتحدث عن فضل الحج وبعض أحكامه ومناسك متفرقة دون بيان أركان الحج على وجه التحديد أو تعدادها صراحة.
+[graph] local insufficient → scraping islamweb for: 'ما هي أركان الحج؟'
+[scraper] fetching search page: https://www.islamweb.net/ar/fatwa/?page=websearch&stxt=%D9%85%D8%A7%20%D9%87%D9%8A%20%D8%A3%D8%B1%D9%83%D8%A7%D9%86%20%D8%A7%D9%84%D8%AD%D8%AC%D8%9F
+[scraper] found 3 fatwa URLs, fetching concurrently...
+[scraper] extracted 3 valid fatwas
+[graph] scraped 3 fatwas
+INFO:     127.0.0.1:59563 - "POST /chat HTTP/1.1" 200 OK

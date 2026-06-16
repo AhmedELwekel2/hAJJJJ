@@ -1,176 +1,162 @@
-# haj_rag — LangGraph Agent for Hajj & Umrah
+# haj_rag — Grounded RAG for Hajj & Umrah
 
-An intelligent **LangGraph agent** that combines local RAG (retrieval-augmented generation) over a Hajj book with live fatwa scraping from [islamweb.net](https://www.islamweb.net). The agent autonomously decides when to search the local knowledge base, when to scrape the web, and when to generate grounded answers.
+An Arabic fiqh assistant for Hajj & Umrah. It answers from a local knowledge base
+(a digitized fatwa book, stored in Chroma) and, when that's insufficient,
+**automatically scrapes live fatwas from [islamweb.net](https://www.islamweb.net)** —
+always grounding the final answer in real sources, never the model's own memory.
 
-## Architecture
+The serving pipeline is a **Corrective RAG (CRAG)** flow built on LangGraph, not
+a free-form tool-calling agent.
+
+- **Architecture deep-dive:** [ARCHITECTURE.md](ARCHITECTURE.md)
+- **API & customization guide:** [API.md](API.md)
+
+## Pipeline
 
 ```
-User Input (Arabic question)
+User question (Arabic)
         │
         ▼
-┌─────────────────┐
-│  LangGraph Agent │ ← GPT-5.2 (Azure OpenAI)
-│  (tool-calling)  │
-└────────┬─────────┘
-         │
-    ┌────┴─────────────┐
-    ▼                  ▼
-┌──────────┐    ┌───────────────┐
-│ search_  │    │ search_       │
-│ local()  │    │ islamweb()    │
-│ Chroma + │    │ Live scrape   │
-│ BM25     │    │ islamweb.net  │
-└────┬─────┘    └──────┬────────┘
-     │                 │
-     │           ┌─────┴──────┐
-     │           ▼            │
-     │    ┌────────────┐      │
-     │    │ save_      │      │
-     │    │ fatwas()   │      │
-     │    │ → Chroma   │      │
-     │    └────────────┘      │
-     │                        │
-     └──────────┬─────────────┘
-                ▼
-       ┌─────────────────┐
-       │ generate_       │
-       │ answer()        │
-       │ GPT-5.2 grounded│
-       └─────────────────┘
+   [ retrieve ]  hybrid search (vector + BM25, fused via RRF) over Chroma
+        │
+        ▼
+   [ grade ]  LLM judge: "do these passages actually answer THIS question?"
+        │
+        ├── نعم (sufficient) ───────────────► [ answer ]
+        │                                          ▲
+        └── لا (insufficient) ──► [ scrape ] ──────┘
+                                  live islamweb.net
+        ▼
+   Grounded Arabic answer + citations (book pages or fatwa URLs)
 ```
 
-## Agent Tools
+Two guarantees:
+1. **Always grounded** — the answer node uses retrieved sources only; if neither
+   the book nor any scraped fatwa covers the question, it says so instead of guessing.
+2. **Auto-fallback** — the islamweb scraper fires automatically when the local
+   knowledge base is judged insufficient. The grader is an **LLM judge** (reads
+   meaning), not a cosine threshold — an out-of-scope fiqh question scores ~0.50,
+   as high as an in-scope one, so a numeric threshold can't tell them apart.
 
-| Tool | Description |
-|------|-------------|
-| `search_local` | Hybrid vector + BM25 search over book chunks & cached fatwas in Chroma |
-| `search_islamweb` | Live search & scrape of islamweb.net fatwas (concurrent HTTP) |
-| `save_fatwas` | Embed scraped fatwas into Chroma for future local retrieval |
-| `generate_answer` | Generate grounded Arabic answer using retrieved context |
+## Pipeline nodes (`src/agent/graph.py`)
 
-## Project Structure
+| Node | Role |
+|------|------|
+| `retrieve` | Hybrid vector + BM25 search (RRF fusion) over the Chroma store |
+| `grade` | LLM judges whether local passages truly cover the question; logs which passages it saw + a one-line reason |
+| `scrape` | Runs only on "insufficient" — fetches live fatwas (`src/agent/scraper.py`) |
+| `answer` | Strictly grounded generation; refuses if uncovered |
+
+## Project structure
 
 ```
 src/
   agent/
-    __init__.py       # Package init
-    scraper.py        # islamweb.net scraper (replaces n8n workflow)
-    tools.py          # LangChain tool definitions (4 tools)
-    graph.py          # LangGraph StateGraph agent
-    api.py            # FastAPI endpoint (/chat, /chat/stream)
+    scraper.py        # islamweb.net live scraper (httpx, async, concurrent)
+    graph.py          # LangGraph CRAG pipeline (retrieve→grade→scrape→answer)
+    tools.py          # shared warm handles (Chroma, BM25, Azure clients)
+    api.py            # FastAPI: /chat, /chat/stream, /health
   ingest/
     azure_ocr.py      # Azure Document Intelligence OCR
-    chunk.py          # Content-aware chunker
-    normalize.py      # Arabic text normalization
+    chunk.py          # content-aware chunker
+    normalize.py      # Arabic text normalization (tashkeel/alef-ya folding)
   embed/
-    embed.py          # Chroma vector store + hybrid search + fatwa embedding
+    embed.py          # Chroma store + hybrid search + fatwa embedding
   generate/
-    answer.py         # RAG answer generation (GPT-5.2)
-    api.py            # Legacy RAG-only API (still available)
+    answer.py         # legacy static RAG (retrieve→answer, no fallback)
+    api.py            # legacy RAG-only API
+  .env                # config (Azure keys, deployments)
+data/processed/
+  chroma/             # persistent vector DB
+  chunks.jsonl        # chunked book content
 ```
 
 ## Setup
 
 ### 1. Install dependencies
-
 ```bash
 pip install -r requirements.txt
 ```
 
-### 2. Configure `.env`
-
+### 2. Configure `src/.env`
 ```env
-# Azure OpenAI (required)
 AZURE_OPENAI_ENDPOINT=https://<resource>.openai.azure.com
 AZURE_OPENAI_API_KEY=<key>
 AZURE_OPENAI_API_VERSION=2024-10-21
 AZURE_OPENAI_EMBED_DEPLOYMENT=text-embedding-3-small
 AZURE_OPENAI_CHAT_DEPLOYMENT=gpt-5.2-chat-2
 
-# Azure Document Intelligence (for OCR only)
+# OCR only (not needed to serve)
 AZURE_AI_ENDPOINT=https://<resource>.cognitiveservices.azure.com
 AZURE_AI_KEY=<key>
 ```
+> Config lives in **`src/.env`** (all entry points load it from there).
+> `gpt-5.2-chat-2` only supports the default `temperature` (1).
 
-### 3. Prepare the knowledge base (one-time)
-
+### 3. Build the knowledge base (one-time)
 ```bash
-# Step 1: OCR the Hajj book PDF → pages.jsonl
-python -m src.ingest.azure_ocr
-
-# Step 2: Chunk into retrieval-ready segments → chunks.jsonl
-python -m src.ingest.chunk
-
-# Step 3: Embed chunks into Chroma vector store
-python -m src.embed.embed
+python -m src.ingest.azure_ocr     # PDF -> OCR/layout
+python -m src.ingest.chunk         # -> data/processed/chunks.jsonl
+python -m src.embed.embed          # embed chunks into Chroma
 ```
 
 ## Usage
 
-### Start the Agent API
+### HTTP API
+```bash
+python -m src.agent.api            # http://localhost:8000  (docs at /docs)
+```
+- `GET  /health` — status + chunk count
+- `POST /chat` — `{"message": "ما حكم طواف الإفاضة؟"}` →
+  `{answer, routing, sources}` where `routing` reports `path` (`local`/`web`/`refused`)
+  and `scraped_fatwas`, and `sources` lists the book pages or fatwa URLs used.
+- `POST /chat/stream` — SSE (see API.md for the current streaming caveat)
 
 ```bash
-python -m src.agent.api
-# → serves on http://localhost:8000
+curl -X POST http://localhost:8000/chat \
+  -H "Content-Type: application/json" \
+  -d '{"message": "ما حكم طواف الإفاضة؟"}'
 ```
 
-**Endpoints:**
-- `GET /health` — liveness check + chunk count
-- `POST /chat` — `{"message": "ما حكم طواف الإفاضة؟"}` → `{answer, tool_calls}`
-- `POST /chat/stream` — SSE streaming response
-
-### Interactive CLI
-
+### CLI
 ```bash
-# Interactive agent loop
-python -m src.agent.graph --ask
-
-# One-shot question
-python -m src.agent.graph --question "ما حكم طواف الإفاضة؟"
+python -m src.agent.graph --question "ما حكم طواف الإفاضة؟"   # one-shot
+python -m src.agent.graph --ask                              # interactive
 ```
 
-### Example Interactions
-
-**Question (searches both sources):**
-```
-🔍 سؤال> ما حكم طواف الإفاضة؟
-```
-Agent → `search_local` + `search_islamweb` → `generate_answer` → grounded answer with citations
-
-**Scrape & save fatwas:**
-```
-🔍 سؤال> ابحث عن فتاوى عن التلبية واحفظها
-```
-Agent → `search_islamweb` → `save_fatwas` → "تم حفظ X فتاوى في قاعدة البيانات"
-
-**Local-only question:**
-```
-🔍 سؤال> ماذا يقول الكتاب عن المبيت بمنى؟
-```
-Agent → `search_local` → `generate_answer` → answer from book only
-
-### Legacy RAG API (still available)
-
+### Retrieval / scraper utilities
 ```bash
-python -m src.generate.api          # Old RAG-only endpoint on :8000
-python -m src.generate.answer --ask # Old interactive RAG CLI
+python -m src.embed.embed --ask                  # interactive hybrid search (no LLM)
+python -m src.embed.embed --query "حكم التلبية"  # one-shot search
+python test_scraper.py "حكم طواف الحج"           # test the scraper standalone
+python eval_rag.py                               # 25-question evaluation -> eval_results.md
 ```
 
-### Embedding / Search Tools
+## How to customize
 
+Common knobs (full guide in [API.md](API.md)):
+
+| Want to… | Where |
+|----------|-------|
+| Swap the LLM / embedding model | `src/.env` deployments (re-embed with `--force` if embeddings change) |
+| Retrieve more passages | `LOCAL_K` in `src/agent/graph.py` |
+| Scrape more/fewer fatwas | `SCRAPE_MAX_FATWAS` in `src/agent/graph.py` |
+| Make it scrape more/less often | `grader_system` prompt in `_grade_node` |
+| Change answer style / grounding rules | `answer_system` prompt in `_answer_node` |
+| Fix/retarget the scraper | `src/agent/scraper.py` |
+| Persist scraped fatwas (self-improving loop) | add a `save` node calling `embed_fatwas` (see API.md §6) |
+
+## Notes
+
+- **Knowledge base snapshot:** 187 items in Chroma (134 book chunks + 53
+  book-fatwa chunks). The book is a *fatwa collection*, so it lacks systematic
+  "definition/list" sections — questions like "أركان الحج" often fall back to the
+  web because retrieval surfaces the intro instead of a clean enumeration.
+- **Scraped fatwas are not yet persisted** — they're used for one answer then
+  discarded. Enabling auto-save (above) turns this into a self-improving loop.
+- **Legacy static RAG** (`src/generate/`) is still available: book-only,
+  retrieve→answer, no web fallback.
 ```bash
-python -m src.embed.embed              # Embed new chunks
-python -m src.embed.embed --force      # Re-embed all
-python -m src.embed.embed --ask        # Interactive hybrid search
-python -m src.embed.embed --query "حكم التلبية"  # One-shot search
+python -m src.generate.api          # legacy RAG-only API
+python -m src.generate.answer --ask # legacy interactive RAG CLI
 ```
-
-## Performance
-
-| Path | Latency |
-|------|---------|
-| Local RAG only | 4–6s |
-| Local + Live web | 8–12s |
-| With streaming | First tokens in ~2–3s |
-
-Over time, as more fatwas are saved to Chroma, the agent relies less on live scraping and answers get faster.
